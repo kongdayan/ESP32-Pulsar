@@ -17,8 +17,9 @@
 #define APP_BYTES_PER_PIXEL      (APP_COLOR_DEPTH_BITS / 8)
 
 /* ── 主循环 / 通用时序 ────────────────────────────────────────────────────── */
-#define APP_MAIN_LOOP_DELAY_MS     5u      /* loop() 最小休眠间隔 */
-#define APP_MAIN_LOOP_MAX_DELAY_MS 30u     /* loop() 空闲休眠上限（保持触摸与息屏及时响应） */
+#define APP_MAIN_LOOP_DELAY_MS       5u    /* loop() 亮屏最小休眠间隔 */
+#define APP_MAIN_LOOP_MAX_DELAY_MS   30u   /* loop() 亮屏空闲最大休眠间隔 */
+#define APP_MAIN_LOOP_SLEEP_DELAY_MS 50u   /* loop() 息屏休眠间隔（兼顾 ≤50ms 触摸唤醒） */
 #define APP_BOOT_DELAY_MS        200u      /* setup() 上电等待 */
 #define APP_SERIAL_BAUD          115200u
 #define APP_GAME_TICK_MS         16u       /* ~60fps 逻辑帧 */
@@ -32,6 +33,10 @@
 /* ── 背光 / 省电 ──────────────────────────────────────────────────────────── */
 #define APP_SCREEN_IDLE_TIMEOUT_MS (30u * 1000u) /* 无触摸多久后息屏 */
 #define APP_BACKLIGHT_BRIGHTNESS   100u          /* 默认亮度 0-100 */
+#define APP_CPU_FREQ_ACTIVE_MHZ    240u          /* 亮屏 CPU 频率 */
+#define APP_CPU_FREQ_SLEEP_MHZ     80u           /* 息屏降频（保持 APB 80MHz，BLE/USB/I2C 正常） */
+#define APP_TOUCH_IDLE_POLL_MS     150u          /* 亮屏无 INT 时的兜底 I2C 轮询间隔 */
+#define APP_TOUCH_SLEEP_POLL_MS    250u          /* 息屏无 INT 时的兜底 I2C 轮询间隔 */
 
 /* ── 显示面板 / 触摸总线 ──────────────────────────────────────────────────── */
 #define APP_QSPI_FREQ_HZ         (50u * 1000u * 1000u)

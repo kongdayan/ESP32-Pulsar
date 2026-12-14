@@ -21,11 +21,13 @@ static struct {
     int off_calls;
     int brightness_calls;
     uint8_t last_brightness;
+    bool screen_on;
 } s_display;
 
 void display_init(void)
 {
     s_display.init_calls++;
+    s_display.screen_on = true;
 }
 
 void display_power_tick(void)
@@ -33,8 +35,14 @@ void display_power_tick(void)
     s_display.power_tick_calls++;
 }
 
+bool display_is_screen_on(void)
+{
+    return s_display.screen_on;
+}
+
 void screen_switch(bool on)
 {
+    s_display.screen_on = on;
     if (on) {
         s_display.on_calls++;
     } else {
@@ -51,6 +59,7 @@ void set_brightness(uint8_t bri)
 void host_display_reset(void)
 {
     memset(&s_display, 0, sizeof(s_display));
+    s_display.screen_on = true;
 }
 
 int host_display_init_calls(void) { return s_display.init_calls; }
