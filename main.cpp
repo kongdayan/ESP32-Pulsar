@@ -20,7 +20,13 @@ void setup()
 
 void loop()
 {
-  lv_timer_handler();
+  uint32_t wait_ms = lv_timer_handler();
   display_power_tick();
-  vTaskDelay(APP_MAIN_LOOP_DELAY_MS);
+
+  if (wait_ms < APP_MAIN_LOOP_DELAY_MS) {
+    wait_ms = APP_MAIN_LOOP_DELAY_MS;
+  } else if (wait_ms > APP_MAIN_LOOP_MAX_DELAY_MS) {
+    wait_ms = APP_MAIN_LOOP_MAX_DELAY_MS;
+  }
+  vTaskDelay(wait_ms);
 }

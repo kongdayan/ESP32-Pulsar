@@ -20,13 +20,24 @@ extern "C" {
 #endif
 
 typedef struct {
-    usage_provider_t provider;
-    nav_screen_id_t  screen_id;
-    ui_theme_mode_t  theme;
-    lv_obj_t        *scr;
-    lv_obj_t        *panel;
-    lv_timer_t      *timer;
-    ui_timer_binding_t binding;   /* 内部组装，handle 指向 timer、user_data 指向本 face */
+    bool            valid;
+    bool            live;
+    int             current_pct;
+    int             weekly_pct;
+    ui_theme_mode_t theme;
+    char            current_reset[USAGE_RESET_TEXT_MAX];
+    char            weekly_reset[USAGE_RESET_TEXT_MAX];
+} usage_face_snapshot_t;
+
+typedef struct {
+    usage_provider_t      provider;
+    nav_screen_id_t       screen_id;
+    ui_theme_mode_t       theme;
+    lv_obj_t             *scr;
+    lv_obj_t             *panel;
+    lv_timer_t           *timer;
+    ui_timer_binding_t    binding;   /* 内部组装，handle 指向 timer、user_data 指向本 face */
+    usage_face_snapshot_t last;      /* 上次已绘制状态，用于脏检测与局部刷新 */
 } usage_face_t;
 
 /* 初始化一块用量表盘屏；刷新周期固定 APP_BLE_REFRESH_MS */

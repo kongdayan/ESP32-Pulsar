@@ -54,9 +54,14 @@ MT_TEST(test_loop_beats_lvgl_and_display_together)
     host_display_reset();
     setup();
 
-    /* loop() 每帧都必须喂 LVGL 并检查息屏逻辑 */
+    /* loop() 每帧都必须喂 LVGL 并检查息屏逻辑，且休眠时长落在配置区间内 */
     const int ticks_before = host_display_power_tick_calls();
+    const uint32_t t0 = lv_host_now_ms();
     loop();
+    const uint32_t dt1 = lv_host_now_ms() - t0;
+    CHECK(dt1 >= APP_MAIN_LOOP_DELAY_MS);
+    CHECK(dt1 <= APP_MAIN_LOOP_MAX_DELAY_MS);
+
     loop();
     CHECK(host_display_power_tick_calls() >= ticks_before + 2);
 }

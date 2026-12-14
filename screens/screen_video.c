@@ -41,8 +41,41 @@ static void set_timer_period(video_status_t status)
     }
 }
 
+static bool ensure_frame_buf(void)
+{
+    if (frame_buf != NULL) return true;
+
+    frame_buf = (uint8_t *)heap_caps_malloc(VIDEO_FRAME_BYTES,
+                                            MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (frame_buf == NULL) {
+        frame_buf = (uint8_t *)heap_caps_malloc(VIDEO_FRAME_BYTES, MALLOC_CAP_8BIT);
+    }
+    if (frame_buf == NULL) return false;
+
+    memset(frame_buf, 0, VIDEO_FRAME_BYTES);
+    frame_dsc.data = frame_buf;
+    if (img != NULL) lv_img_set_src(img, &frame_dsc);
+    return true;
+}
+
+static void release_frame_buf(void)
+{
+    if (img != NULL) lv_img_set_src(img, NULL);
+    frame_dsc.data = NULL;
+    if (frame_buf != NULL) {
+        heap_caps_free(frame_buf);
+        frame_buf = NULL;
+    }
+}
+
 static bool open_video(void)
 {
+    if (!ensure_frame_buf()) {
+        playback_ready = false;
+        if (status_label != NULL) lv_label_set_text(status_label, VIDEO_STATUS_NO_MEM);
+        return false;
+    }
+
     const video_status_t status = video_reader_open(&reader, sd_card_is_mounted(), video_path,
                                                     frame_buf, VIDEO_FRAME_BYTES);
     playback_ready = (status == VIDEO_OK);
@@ -88,6 +121,8 @@ static void on_unloaded(lv_event_t *e)
     LV_UNUSED(e);
     video_reader_close(&reader);
     playback_ready = false;
+    /* 离屏立即归还 259 KB 帧缓冲，避免长期占用 PSRAM/RAM */
+    release_frame_buf();
 }
 
 void screen_video_init(void)
@@ -101,21 +136,13 @@ void screen_video_init(void)
     lv_obj_add_event_cb(scr, on_unloaded, LV_EVENT_SCREEN_UNLOADED, NULL);
     ui_timer_attach(scr, &s_video_timer);
 
-    if (frame_buf == NULL) {
-        frame_buf = (uint8_t *)heap_caps_malloc(VIDEO_FRAME_BYTES,
-                                                MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-        if (frame_buf == NULL) {
-            frame_buf = (uint8_t *)heap_caps_malloc(VIDEO_FRAME_BYTES, MALLOC_CAP_8BIT);
-        }
-    }
-
     memset(&frame_dsc, 0, sizeof(frame_dsc));
     frame_dsc.header.always_zero = 0;
     frame_dsc.header.w = VIDEO_FRAME_W;
     frame_dsc.header.h = VIDEO_FRAME_H;
     frame_dsc.header.cf = VIDEO_IMG_COLOR_FMT;
     frame_dsc.data_size = (uint32_t)VIDEO_FRAME_BYTES;
-    frame_dsc.data = frame_buf;
+    frame_dsc.data = NULL;
 
     img = lv_img_create(scr);
     lv_obj_set_size(img, VIDEO_FRAME_W, VIDEO_FRAME_H);
@@ -124,16 +151,12 @@ void screen_video_init(void)
     lv_obj_clear_flag(img, LV_OBJ_FLAG_SCROLLABLE);
     ui_screen_attach_nav(img, NAV_SCREEN_VIDEO);
 
-    if (frame_buf != NULL) {
-        memset(frame_buf, 0, VIDEO_FRAME_BYTES);
-        lv_img_set_src(img, &frame_dsc);
-    }
+    (void)ensure_frame_buf();
 
     status_label = ui_label_create_aligned(scr,
-                                          (frame_buf != NULL) ? VIDEO_STATUS_LOADING : VIDEO_STATUS_NO_MEM,
-                                          VIDEO_STATUS_COLOR, &lv_font_montserrat_16,
-                                          0, 0, LV_ALIGN_CENTER);
-
+                                           (frame_buf != NULL) ? VIDEO_STATUS_LOADING : VIDEO_STATUS_NO_MEM,
+                                           VIDEO_STATUS_COLOR, &lv_font_montserrat_16,
+                                           0, 0, LV_ALIGN_CENTER);
 }
 
 lv_obj_t **screen_video_get_ptr(void) { return &scr; }
