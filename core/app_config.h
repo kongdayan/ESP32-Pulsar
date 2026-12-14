@@ -17,7 +17,8 @@
 #define APP_BYTES_PER_PIXEL      (APP_COLOR_DEPTH_BITS / 8)
 
 /* ── 主循环 / 通用时序 ────────────────────────────────────────────────────── */
-#define APP_MAIN_LOOP_DELAY_MS   5u        /* loop() 中 lv_timer_handler 的间隔 */
+#define APP_MAIN_LOOP_DELAY_MS     5u      /* loop() 最小休眠间隔 */
+#define APP_MAIN_LOOP_MAX_DELAY_MS 30u     /* loop() 空闲休眠上限（保持触摸与息屏及时响应） */
 #define APP_BOOT_DELAY_MS        200u      /* setup() 上电等待 */
 #define APP_SERIAL_BAUD          115200u
 #define APP_GAME_TICK_MS         16u       /* ~60fps 逻辑帧 */
@@ -35,7 +36,7 @@
 /* ── 显示面板 / 触摸总线 ──────────────────────────────────────────────────── */
 #define APP_QSPI_FREQ_HZ         (50u * 1000u * 1000u)
 #define APP_TOUCH_I2C_FREQ_HZ    400000u
-#define APP_LV_DRAW_CACHE_ROWS   72u       /* LVGL 局部刷新缓冲行数 */
+#define APP_LV_DRAW_CACHE_ROWS   24u       /* LVGL 双缓冲单块行数（2×24 = 34.5KB，较原 72 行单缓冲省 17.3KB 内部 RAM 且 DMA/CPU 并行） */
 
 /* ── BLE 数据链路 ─────────────────────────────────────────────────────────── */
 #define APP_BLE_REFRESH_MS      1000u              /* 屏幕刷新周期（倒计时/过期回落） */

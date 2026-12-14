@@ -321,60 +321,101 @@ def build_balance_payload(balance: dict) -> tuple[bytes, dict]:
 
 # ── 一轮：取数 + 推送 ─────────────────────────────────────────────────────────
 
-def _collect(args, token: str, account_id: str):
-    """取回所有 payload，各源失败互不影响。返回 (usage列表, 余额, errors)。"""
+def _collect_codex(args, token: str, account_id: str) -> tuple[bytes | None, ApiError | None]:
+    try:
+        usage = fetch_usage(token, account_id)
+        if args.print_usage:
+            print(json.dumps(usage, indent=2, ensure_ascii=False))
+        payload = build_payload(usage)
+        log(f"usage   codex  ({len(payload):3d}B): {payload.decode()}")
+        return payload, None
+    except ApiError as exc:
+        log(f"Codex 失败（{exc.status}）：{str(exc)[:160]}")
+        return None, exc
+
+
+def _collect_claude(args) -> tuple[bytes | None, ApiError | None]:
+    claude_token = load_claude_token()
+    if not claude_token:
+        log("读不到 Claude Code 凭据（仅 macOS Keychain），跳过")
+        return None, None
+    try:
+        usage = fetch_claude_usage(claude_token)
+        if args.print_claude:
+            print(json.dumps(usage, indent=2, ensure_ascii=False))
+        payload = build_claude_payload(usage)
+        log(f"usage   claude ({len(payload):3d}B): {payload.decode()}")
+        return payload, None
+    except ApiError as exc:
+        log(f"Claude 失败（{exc.status}）：{str(exc)[:160]}")
+        return None, exc
+
+
+def _collect_deepseek(args) -> tuple[bytes | None, ApiError | None]:
+    key = os.environ.get(DEEPSEEK_KEY_ENV, "")
+    if not key:
+        log(f"未设置 {DEEPSEEK_KEY_ENV}，跳过余额")
+        return None, None
+    try:
+        balance = fetch_deepseek_balance(key)
+        if args.print_balance:
+            print(json.dumps(balance, indent=2, ensure_ascii=False))
+        payload = build_balance_payload(balance)
+        log(f"balance deepseek({len(payload):3d}B): {payload.decode()}")
+        return payload, None
+    except ApiError as exc:
+        log(f"DeepSeek 失败（{exc.status}）：{str(exc)[:160]}")
+        return None, exc
+
+
+async def _collect_async(args, token: str, account_id: str):
+    """并发取回所有数据源，互不阻塞事件循环，单源失败互不影响。"""
+    tasks = []
+    kinds = []
+
+    if not args.no_codex:
+        tasks.append(asyncio.to_thread(_collect_codex, args, token, account_id))
+        kinds.append("usage")
+    if not args.no_claude:
+        tasks.append(asyncio.to_thread(_collect_claude, args))
+        kinds.append("usage")
+    if not args.no_deepseek:
+        tasks.append(asyncio.to_thread(_collect_deepseek, args))
+        kinds.append("balance")
+
+    results = await asyncio.gather(*tasks) if tasks else []
     usage_payloads: list[bytes] = []
     balance_payload: bytes | None = None
     errors: list[ApiError] = []
 
-    if not args.no_codex:
-        try:
-            usage = fetch_usage(token, account_id)
-            if args.print_usage:
-                print(json.dumps(usage, indent=2, ensure_ascii=False))
-            payload = build_payload(usage)
-            usage_payloads.append(payload)
-            log(f"usage   codex  ({len(payload):3d}B): {payload.decode()}")
-        except ApiError as exc:
-            errors.append(exc)
-            log(f"Codex 失败（{exc.status}）：{str(exc)[:160]}")
-
-    if not args.no_claude:
-        claude_token = load_claude_token()
-        if not claude_token:
-            log("读不到 Claude Code 凭据（仅 macOS Keychain），跳过")
-        else:
-            try:
-                usage = fetch_claude_usage(claude_token)
-                if args.print_claude:
-                    print(json.dumps(usage, indent=2, ensure_ascii=False))
-                payload = build_claude_payload(usage)
+    for kind, (payload, err) in zip(kinds, results):
+        if err is not None:
+            errors.append(err)
+        elif payload is not None:
+            if kind == "usage":
                 usage_payloads.append(payload)
-                log(f"usage   claude ({len(payload):3d}B): {payload.decode()}")
-            except ApiError as exc:
-                errors.append(exc)
-                log(f"Claude 失败（{exc.status}）：{str(exc)[:160]}")
-
-    if not args.no_deepseek:
-        key = os.environ.get(DEEPSEEK_KEY_ENV, "")
-        if not key:
-            log(f"未设置 {DEEPSEEK_KEY_ENV}，跳过余额")
-        else:
-            try:
-                balance = fetch_deepseek_balance(key)
-                if args.print_balance:
-                    print(json.dumps(balance, indent=2, ensure_ascii=False))
-                balance_payload = build_balance_payload(balance)
-                log(f"balance deepseek({len(balance_payload):3d}B): {balance_payload.decode()}")
-            except ApiError as exc:
-                errors.append(exc)
-                log(f"DeepSeek 失败（{exc.status}）：{str(exc)[:160]}")
+            else:
+                balance_payload = payload
 
     return usage_payloads, balance_payload, errors
 
 
-async def run_cycle(args, token: str, account_id: str) -> bool:
-    usage_payloads, balance_payload, errors = _collect(args, token, account_id)
+async def _write_payloads(client, usage_payloads: list[bytes], balance_payload: bytes | None) -> None:
+    for payload in usage_payloads:
+        await client.write_gatt_char(USAGE_CHAR_UUID, payload, response=True)
+    if balance_payload is not None:
+        await client.write_gatt_char(BALANCE_CHAR_UUID, balance_payload, response=True)
+    try:
+        status = bytes(await client.read_gatt_char(STATUS_CHAR_UUID)).decode(
+            "utf-8", "replace"
+        )
+        log(f"写入完成，固件状态：{status}")
+    except Exception:  # noqa: BLE001 - 状态读不到不影响主流程
+        log("写入完成（未读到状态特征值）")
+
+
+async def run_cycle(args, token: str, account_id: str, ble_cache: dict) -> bool:
+    usage_payloads, balance_payload, errors = await _collect_async(args, token, account_id)
 
     if args.dry_run:
         return not errors and (bool(usage_payloads) or balance_payload is not None)
@@ -383,6 +424,17 @@ async def run_cycle(args, token: str, account_id: str) -> bool:
         return False
 
     from bleak import BleakClient, BleakScanner
+
+    cached_target = ble_cache.get("target")
+    if cached_target is not None:
+        try:
+            log(f"直连缓存设备 {cached_target} …")
+            async with BleakClient(cached_target, timeout=args.connect_timeout) as client:
+                await _write_payloads(client, usage_payloads, balance_payload)
+            return True
+        except Exception as exc:  # noqa: BLE001 - 缓存失效时回退扫描
+            log(f"缓存直连失败（{type(exc).__name__}），重新扫描")
+            ble_cache.pop("target", None)
 
     def match(device, adv) -> bool:
         if device.name == args.device_name:
@@ -397,17 +449,8 @@ async def run_cycle(args, token: str, account_id: str) -> bool:
 
     log(f"连接 {device.address} …")
     async with BleakClient(device, timeout=args.connect_timeout) as client:
-        for payload in usage_payloads:
-            await client.write_gatt_char(USAGE_CHAR_UUID, payload, response=True)
-        if balance_payload is not None:
-            await client.write_gatt_char(BALANCE_CHAR_UUID, balance_payload, response=True)
-        try:
-            status = bytes(await client.read_gatt_char(STATUS_CHAR_UUID)).decode(
-                "utf-8", "replace"
-            )
-            log(f"写入完成，固件状态：{status}")
-        except Exception:  # noqa: BLE001 - 状态读不到不影响主流程
-            log("写入完成（未读到状态特征值）")
+        await _write_payloads(client, usage_payloads, balance_payload)
+    ble_cache["target"] = device.address
 
     # 只要有一条 payload 成功写入就不退避：否则一个源故障会把健康数据源也
     # 降频到 >90s，固件会周期性回落到“无数据”。
@@ -427,10 +470,11 @@ async def main_async(args) -> int:
     log(f"Claude   endpoint: {CLAUDE_USAGE_URL}")
     log(f"DeepSeek endpoint: {DEEPSEEK_BALANCE_URL}")
 
+    ble_cache: dict = {}
     backoff = args.interval
     while True:
         try:
-            ok = await run_cycle(args, token, account_id)
+            ok = await run_cycle(args, token, account_id, ble_cache)
             backoff = args.interval
         except Exception as exc:  # noqa: BLE001 - 循环里不让单次失败退出
             log(f"本次失败：{type(exc).__name__}: {exc}")

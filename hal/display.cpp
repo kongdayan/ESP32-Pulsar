@@ -9,7 +9,8 @@
 
 using namespace esp_panel::drivers;
 
-static lv_color_t        *disp_draw_buf;
+static lv_color_t        *disp_draw_buf1;
+static lv_color_t        *disp_draw_buf2;
 static lv_disp_draw_buf_t draw_buf;
 static lv_disp_drv_t      disp_drv;
 static lv_indev_t        *indev_touchpad;
@@ -59,9 +60,11 @@ void screen_switch(bool on)
     if (backlight == nullptr) return;
 
     if (on) {
+        if (lcd != nullptr) lcd->setDisplayOnOff(true);
         backlight->on();
     } else {
         backlight->off();
+        if (lcd != nullptr) lcd->setDisplayOnOff(false);
     }
     (void)power_set_screen_on(&power, on, millis());
 }
@@ -139,11 +142,12 @@ void display_init()
     power_state_init(&power, millis(), APP_SCREEN_IDLE_TIMEOUT_MS);
 
     const size_t cache_bytes = (size_t)APP_LV_DRAW_CACHE_ROWS * SCREEN_RES_HOR * APP_BYTES_PER_PIXEL;
-    disp_draw_buf = static_cast<lv_color_t *>(
-        heap_caps_malloc(cache_bytes, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
+    const uint32_t dma_caps  = MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA;
+    disp_draw_buf1 = static_cast<lv_color_t *>(heap_caps_malloc(cache_bytes, dma_caps));
+    disp_draw_buf2 = static_cast<lv_color_t *>(heap_caps_malloc(cache_bytes, dma_caps));
 
     lv_init();
-    lv_disp_draw_buf_init(&draw_buf, disp_draw_buf, NULL,
+    lv_disp_draw_buf_init(&draw_buf, disp_draw_buf1, disp_draw_buf2,
                           SCREEN_RES_HOR * (size_t)APP_LV_DRAW_CACHE_ROWS);
 
     lv_disp_drv_init(&disp_drv);

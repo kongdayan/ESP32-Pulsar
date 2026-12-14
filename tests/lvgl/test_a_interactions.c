@@ -407,3 +407,169 @@ MT_TEST(test_fullscreen_layer_clickability_option)
     CHECK(ui_fullscreen_layer_create(parent, true) != NULL);
     lv_obj_del(parent);
 }
+
+/* ── 性能优化回归：空闲停刷 / 局部刷新 / 离屏释放视频缓冲 ────────────────── */
+
+MT_TEST(test_usage_face_skips_idle_redraws_and_updates_on_change)
+{
+    ensure_host();
+    settle_input();
+
+    usage_data_t data;
+    usage_data_defaults(&data);
+    data.current_used_pct = 25;
+    data.weekly_used_pct = 60;
+    data.current_resets_in = 3655; /* 60m55s -> 前 30 秒始终显示 01:00 */
+    data.weekly_resets_in = 2 * USAGE_SEC_PER_DAY;
+    snprintf(data.weekly_reset_label, sizeof(data.weekly_reset_label), "12:00 on 18 May");
+    data.valid = true;
+    data.rx_ms = (uint32_t)lv_tick_get();
+    usage_store_set(&data);
+
+    screen_codex_usage_init();
+    lv_obj_t **slot = screen_codex_usage_get_ptr();
+    CHECK(*slot != NULL);
+    if (*slot == NULL) {
+        usage_store_reset();
+        return;
+    }
+
+    lv_scr_load(*slot);
+    for (int i = 0; i < 3; i++) render_a_bit();
+    const uint32_t initial_sum = fb_checksum();
+
+    /* 连续 30 秒内分钟数与用量均未变化：必须 0 次重绘（旧版会全屏重绘 30 次） */
+    lv_host_reset_flush_count();
+    for (int s = 0; s < 30; s++) {
+        lv_host_advance_ms(APP_BLE_REFRESH_MS);
+        lv_host_run_timers();
+    }
+    CHECK_EQ(lv_host_flush_count(), 0u);
+
+    /* 再过 40 秒跨过分钟边界（01:00 -> 00:59）：仅局部刷新倒计时文本区（< 全屏 5 条带） */
+    lv_host_reset_flush_count();
+    lv_host_advance_ms(40u * APP_BLE_REFRESH_MS);
+    lv_host_run_timers();
+    render_a_bit();
+    CHECK(lv_host_flush_count() > 0u);
+    CHECK(lv_host_flush_count() < 5u);
+
+    /* 用量与周文案变化：触发局部刷新并更新画面 */
+    data.current_used_pct = 78;
+    data.weekly_used_pct = 91;
+    snprintf(data.weekly_reset_label, sizeof(data.weekly_reset_label), "18:30 on 20 May");
+    data.rx_ms = (uint32_t)lv_tick_get();
+    usage_store_set(&data);
+
+    lv_host_reset_flush_count();
+    lv_host_advance_ms(APP_BLE_REFRESH_MS);
+    lv_host_run_timers();
+    render_a_bit();
+    CHECK(lv_host_flush_count() > 0u);
+    CHECK_NE(fb_checksum(), initial_sum);
+
+    release_slot(slot);
+    usage_store_reset();
+}
+
+MT_TEST(test_3dmodel_skips_idle_redraws_and_animates_inertia)
+{
+    ensure_host();
+    settle_input();
+
+    screen_3dmodel_init();
+    lv_obj_t **slot = screen_3dmodel_get_ptr();
+    CHECK(*slot != NULL);
+    if (*slot == NULL) return;
+
+    lv_scr_load(*slot);
+    for (int i = 0; i < 3; i++) render_a_bit();
+
+    /* 立方体静止时：连续 20 帧（320ms）必须 0 次刷屏 */
+    lv_host_reset_flush_count();
+    for (int i = 0; i < 20; i++) {
+        lv_host_advance_ms(APP_GAME_TICK_MS);
+        lv_host_run_timers();
+    }
+    CHECK_EQ(lv_host_flush_count(), 0u);
+
+    /* 拖拽旋转后松手：推进一个 indev 读周期让 LVGL 产生 PRESSING 位移，再验证惯性持续刷新 */
+    lv_host_touch_down(180, 180);
+    lv_host_touch_move(220, 170);
+    lv_host_advance_ms(LV_INDEV_DEF_READ_PERIOD + 1u);
+    lv_host_run_timers();
+    lv_host_touch_up();
+
+    lv_host_reset_flush_count();
+    for (int i = 0; i < 5; i++) {
+        lv_host_advance_ms(APP_GAME_TICK_MS);
+        lv_host_run_timers();
+    }
+    CHECK(lv_host_flush_count() > 0u);
+
+    /* 惯性充分衰减停稳后，再次回到 0 刷屏 */
+    for (int i = 0; i < 250; i++) {
+        lv_host_advance_ms(APP_GAME_TICK_MS);
+        lv_host_run_timers();
+    }
+    lv_host_reset_flush_count();
+    for (int i = 0; i < 10; i++) {
+        lv_host_advance_ms(APP_GAME_TICK_MS);
+        lv_host_run_timers();
+    }
+    CHECK_EQ(lv_host_flush_count(), 0u);
+
+    release_slot(slot);
+}
+
+MT_TEST(test_video_releases_and_reallocates_buffer_on_reload)
+{
+    ensure_host();
+    remove_video_file();
+    make_video_file(2, 0x001F);
+    host_sd_card_set_mounted(true);
+
+    screen_video_init();
+    lv_obj_t **slot = screen_video_get_ptr();
+    CHECK(*slot != NULL);
+    if (*slot == NULL) {
+        host_sd_card_set_mounted(false);
+        remove_video_file();
+        return;
+    }
+
+    lv_scr_load(*slot);
+    lv_host_advance_ms(APP_VIDEO_FRAME_MS);
+    lv_host_run_timers();
+    CHECK(lv_host_non_black_pixels() >= 1000u);
+
+    /* 切走触发 SCREEN_UNLOADED（释放 259KB 帧缓冲），再切回自动重分配并继续播放 */
+    if (s_holding == NULL) {
+        s_holding = lv_obj_create(NULL);
+        lv_obj_clear_flag(s_holding, LV_OBJ_FLAG_SCROLLABLE);
+    }
+    lv_scr_load(s_holding);
+    render_a_bit();
+
+    lv_host_reset_flush_count();
+    lv_scr_load(*slot);
+    lv_host_advance_ms(APP_VIDEO_FRAME_MS);
+    lv_host_run_timers();
+    CHECK(lv_host_flush_count() > 0u);
+    CHECK(lv_host_non_black_pixels() >= 1000u);
+
+    /* 重入时内存耗尽：安全显示提示且不崩溃 */
+    lv_scr_load(s_holding);
+    render_a_bit();
+    host_heap_caps_fail_all(true);
+    lv_scr_load(*slot);
+    render_a_bit();
+    lv_obj_t *lbl = find_child(*slot, &lv_label_class);
+    CHECK(lbl != NULL);
+    if (lbl != NULL) CHECK_STR_EQ(lv_label_get_text(lbl), VIDEO_STATUS_NO_MEM);
+    host_heap_caps_fail_all(false);
+
+    release_slot(slot);
+    host_sd_card_set_mounted(false);
+    remove_video_file();
+}

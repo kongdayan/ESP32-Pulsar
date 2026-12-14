@@ -125,4 +125,10 @@
 #define WF_DIVIDER_OPA_LIGHT   LV_OPA_40
 #define WF_PROGRESS_IDLE_OPA   LV_OPA_60
 
+/* ── 裁剪与局部刷新边界常量 ───────────────────────────────────────────────── */
+#define WF_INNER_SAFE_RADIUS   (WF_RING_RADIUS - WF_RING_WIDTH - 1) /* 172：外环内侧安全半径 */
+#define WF_MARK_BBOX_PAD       2
+#define WF_PERCENT_MAX_W       110                                  /* "100%" 含边距最大宽度 */
+#define WF_AGENT_STATUS_MAX_W  140                                  /* "LINK OK" / "NO DATA" 宽度上界 */
+
 #endif /* SCREENS_USAGE_FACE_LAYOUT_H */

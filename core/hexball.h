@@ -20,6 +20,8 @@ extern "C" {
 #define HEXBALL_SIDES             6
 #define HEXBALL_LAST_SIDE         (HEXBALL_SIDES - 1)
 #define HEXBALL_VERTEX_STEP_RAD   (UI_PI_F / 3.0f)              /* 正六边形相邻顶点夹角 */
+#define HEXBALL_COS60             0.5f                          /* cos(π/3) */
+#define HEXBALL_SIN60             0.8660254037844386f           /* sin(π/3) = √3/2 */
 #define HEXBALL_RESET_ANGLE_RAD   (UI_PI_F / 6.0f)              /* 初始球速方向 */
 #define HEXBALL_STAGGER_ANGLE_RAD (UI_PI_F / 9.0f)              /* 环之间的初始相位差 */
 #define HEXBALL_GAP_STAGGER       2                             /* 环之间缺口错开的边数 */
@@ -78,6 +80,10 @@ void hexball_step(hexball_game_t *game, const hexball_params_t *params,
 /* 环上第 vertex 个顶点的屏幕坐标 */
 void hexball_vertex(const hexball_ring_t *ring, const hexball_params_t *params,
                     int vertex, float *x, float *y);
+
+/* 一次性递推计算环上全部 6 个顶点（仅调用 1 次 cosf/sinf） */
+void hexball_ring_vertices(const hexball_ring_t *ring, const hexball_params_t *params,
+                           float out_x[HEXBALL_SIDES], float out_y[HEXBALL_SIDES]);
 
 /* 距离中心 dist 处最接近、且在抓取容差内的环；无则返回 -1 */
 int hexball_ring_at_distance(const hexball_game_t *game, const hexball_params_t *params,
