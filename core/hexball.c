@@ -80,6 +80,23 @@ void hexball_vertex(const hexball_ring_t *ring, const hexball_params_t *params,
     *y = params->center_y + ring->radius * sinf(a);
 }
 
+void hexball_ring_vertices(const hexball_ring_t *ring, const hexball_params_t *params,
+                           float out_x[HEXBALL_SIDES], float out_y[HEXBALL_SIDES])
+{
+    if (ring == NULL || params == NULL || out_x == NULL || out_y == NULL) return;
+
+    float rx = ring->radius * cosf(ring->angle);
+    float ry = ring->radius * sinf(ring->angle);
+    for (int v = 0; v < HEXBALL_SIDES; v++) {
+        out_x[v] = params->center_x + rx;
+        out_y[v] = params->center_y + ry;
+        const float nx = rx * HEXBALL_COS60 - ry * HEXBALL_SIN60;
+        const float ny = rx * HEXBALL_SIN60 + ry * HEXBALL_COS60;
+        rx = nx;
+        ry = ny;
+    }
+}
+
 int hexball_ring_at_distance(const hexball_game_t *game, const hexball_params_t *params,
                              float dist)
 {
@@ -137,18 +154,33 @@ void hexball_step(hexball_game_t *game, const hexball_params_t *params,
     }
 
     /* ── 六边形实心边弹性反弹 ── */
+    const float ball_r2 = params->ball_radius * params->ball_radius;
     for (int i = 0; i < HEXBALL_RING_COUNT; i++) {
         if (!game->ring[i].alive) continue;
+
+        /* 粗筛：球距圆心若完全落在正六边形内切圆之内或外接圆之外，必不可能碰撞 */
+        const float cur_d = ui_vector_len(game->ball.x - params->center_x,
+                                          game->ball.y - params->center_y);
+        const float r = game->ring[i].radius;
+        if (cur_d + params->ball_radius < r * HEXBALL_SIN60 ||
+            cur_d - params->ball_radius > r) {
+            continue;
+        }
+
+        float vx[HEXBALL_SIDES];
+        float vy[HEXBALL_SIDES];
+        for (int v = 0; v < HEXBALL_SIDES; v++) {
+            hexball_vertex(&game->ring[i], params, v, &vx[v], &vy[v]);
+        }
+
         for (int s = 0; s < HEXBALL_SIDES; s++) {
             if (s == game->ring[i].gap) continue;
 
-            float ax, ay, ex, ey, cx, cy;
-            hexball_vertex(&game->ring[i], params, s, &ax, &ay);
-            hexball_vertex(&game->ring[i], params, (s + 1) % HEXBALL_SIDES, &ex, &ey);
-
-            const float d2 = segment_closest_dsq(ax, ay, ex, ey,
+            const int next_v = (s + 1) % HEXBALL_SIDES;
+            float cx, cy;
+            const float d2 = segment_closest_dsq(vx[s], vy[s], vx[next_v], vy[next_v],
                                                  game->ball.x, game->ball.y, &cx, &cy);
-            if (d2 < params->ball_radius * params->ball_radius) {
+            if (d2 < ball_r2) {
                 float nx = game->ball.x - cx;
                 float ny = game->ball.y - cy;
                 const float nl = ui_vector_len(nx, ny) + UI_EPS_F;

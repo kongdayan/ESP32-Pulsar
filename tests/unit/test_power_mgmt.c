@@ -139,3 +139,44 @@ MT_TEST(test_power_default_timeout_config)
     CHECK_FALSE(power_tick(&st, APP_SCREEN_IDLE_TIMEOUT_MS - 1u));
     CHECK(power_tick(&st, APP_SCREEN_IDLE_TIMEOUT_MS));
 }
+
+MT_TEST(test_power_loop_delay_policy)
+{
+    /* 亮屏：夹紧在 [active_min, active_max] */
+    CHECK_EQ(power_loop_delay_ms(true, 0u, 5u, 30u, 50u), 5u);
+    CHECK_EQ(power_loop_delay_ms(true, 16u, 5u, 30u, 50u), 16u);
+    CHECK_EQ(power_loop_delay_ms(true, 1000u, 5u, 30u, 50u), 30u);
+
+    /* 息屏：无视 LVGL 建议，固定走低频休眠间隔 */
+    CHECK_EQ(power_loop_delay_ms(false, 0u, 5u, 30u, 50u), 50u);
+    CHECK_EQ(power_loop_delay_ms(false, 1000u, 5u, 30u, 50u), 50u);
+}
+
+MT_TEST(test_power_target_cpu_mhz_policy)
+{
+    CHECK_EQ(power_target_cpu_mhz(true, APP_CPU_FREQ_ACTIVE_MHZ, APP_CPU_FREQ_SLEEP_MHZ),
+             APP_CPU_FREQ_ACTIVE_MHZ);
+    CHECK_EQ(power_target_cpu_mhz(false, APP_CPU_FREQ_ACTIVE_MHZ, APP_CPU_FREQ_SLEEP_MHZ),
+             APP_CPU_FREQ_SLEEP_MHZ);
+}
+
+MT_TEST(test_power_touch_should_poll_policy)
+{
+    /* 有 INT 中断或正在按压拖动：无论亮屏息屏都立即轮询 */
+    CHECK(power_touch_should_poll(true, false, true, 100u, 100u, 150u, 250u));
+    CHECK(power_touch_should_poll(false, false, true, 100u, 100u, 150u, 250u));
+    CHECK(power_touch_should_poll(true, true, false, 100u, 100u, 150u, 250u));
+
+    /* 亮屏无中断且未按压：仅超过 active_fallback_ms 才兜底轮询 */
+    CHECK_FALSE(power_touch_should_poll(true, false, false, 249u, 100u, 150u, 250u));
+    CHECK(power_touch_should_poll(true, false, false, 250u, 100u, 150u, 250u));
+
+    /* 息屏无中断且未按压：按更慢的 sleep_fallback_ms 兜底轮询 */
+    CHECK_FALSE(power_touch_should_poll(false, false, false, 349u, 100u, 150u, 250u));
+    CHECK(power_touch_should_poll(false, false, false, 350u, 100u, 150u, 250u));
+
+    /* millis() 32 位回绕安全 */
+    const uint32_t last = 0xFFFFFF9Cu; /* MAX - 99 */
+    CHECK_FALSE(power_touch_should_poll(true, false, false, last + 149u, last, 150u, 250u));
+    CHECK(power_touch_should_poll(true, false, false, last + 150u, last, 150u, 250u));
+}

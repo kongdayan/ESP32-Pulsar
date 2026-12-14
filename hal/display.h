@@ -15,6 +15,7 @@ extern "C" {
 
 void display_init(void);
 void display_power_tick(void);
+bool display_is_screen_on(void);
 void setRotation(uint8_t rot);
 void screen_switch(bool on);
 void set_brightness(uint8_t bri);

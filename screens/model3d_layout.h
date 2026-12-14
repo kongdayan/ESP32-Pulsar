@@ -38,4 +38,11 @@
 #define M3D_ARC_ROUNDED        1
 #define M3D_KNOB_RADIUS        LV_RADIUS_CIRCLE
 
+/* 裁剪与局部刷新包围盒边界（对应 315°..405°、半径 142 的缩放弧 + 旋钮） */
+#define M3D_RAIL_BBOX_X1       264
+#define M3D_RAIL_BBOX_Y1       64
+#define M3D_RAIL_BBOX_X2       340
+#define M3D_RAIL_BBOX_Y2       296
+#define M3D_BBOX_PAD           (M3D_EDGE_WIDTH + 2)
+
 #endif /* SCREENS_MODEL3D_LAYOUT_H */

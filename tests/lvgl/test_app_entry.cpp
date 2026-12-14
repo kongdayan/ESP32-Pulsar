@@ -5,6 +5,7 @@
 #include "minitest.h"
 
 #include "app_config.h"
+#include "display.h"
 #include "host_stubs.h"
 #include "lv_host.h"
 #include "ui.h"
@@ -54,9 +55,21 @@ MT_TEST(test_loop_beats_lvgl_and_display_together)
     host_display_reset();
     setup();
 
-    /* loop() 每帧都必须喂 LVGL 并检查息屏逻辑 */
+    /* loop() 每帧都必须喂 LVGL 并检查息屏逻辑，亮屏/息屏分别走不同休眠节奏 */
     const int ticks_before = host_display_power_tick_calls();
+    const uint32_t t_active = lv_host_now_ms();
     loop();
+    const uint32_t dt_active = lv_host_now_ms() - t_active;
+    CHECK(dt_active >= APP_MAIN_LOOP_DELAY_MS);
+    CHECK(dt_active <= APP_MAIN_LOOP_MAX_DELAY_MS);
+
+    /* 息屏态：loop() 自动切换到更长的低功耗休眠周期 */
+    screen_switch(false);
+    const uint32_t t_sleep = lv_host_now_ms();
     loop();
+    const uint32_t dt_sleep = lv_host_now_ms() - t_sleep;
+    CHECK_EQ(dt_sleep, APP_MAIN_LOOP_SLEEP_DELAY_MS);
+
+    screen_switch(true);
     CHECK(host_display_power_tick_calls() >= ticks_before + 2);
 }

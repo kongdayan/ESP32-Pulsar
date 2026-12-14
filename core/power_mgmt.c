@@ -55,3 +55,28 @@ uint32_t power_idle_remaining_ms(const power_state_t *state, uint32_t now_ms)
     if (elapsed >= state->idle_timeout_ms) return 0u;
     return state->idle_timeout_ms - elapsed;
 }
+
+uint32_t power_loop_delay_ms(bool screen_on, uint32_t lv_next_ms,
+                             uint32_t active_min_ms, uint32_t active_max_ms,
+                             uint32_t sleep_ms)
+{
+    if (!screen_on) return sleep_ms;
+    if (lv_next_ms < active_min_ms) return active_min_ms;
+    if (lv_next_ms > active_max_ms) return active_max_ms;
+    return lv_next_ms;
+}
+
+uint32_t power_target_cpu_mhz(bool screen_on, uint32_t active_mhz, uint32_t sleep_mhz)
+{
+    return screen_on ? active_mhz : sleep_mhz;
+}
+
+bool power_touch_should_poll(bool screen_on, bool was_pressed, bool irq_pending,
+                             uint32_t now_ms, uint32_t last_poll_ms,
+                             uint32_t active_fallback_ms, uint32_t sleep_fallback_ms)
+{
+    if (irq_pending || was_pressed) return true;
+
+    const uint32_t fallback_ms = screen_on ? active_fallback_ms : sleep_fallback_ms;
+    return (uint32_t)(now_ms - last_poll_ms) >= fallback_ms;
+}

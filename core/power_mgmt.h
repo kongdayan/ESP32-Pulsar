@@ -35,6 +35,20 @@ bool power_set_screen_on(power_state_t *state, bool on, uint32_t now_ms);
 /* 距离下次息屏的剩余毫秒；已息屏返回 0。用于测试与调试输出 */
 uint32_t power_idle_remaining_ms(const power_state_t *state, uint32_t now_ms);
 
+/* 主循环休眠策略：亮屏时将 lv_timer_handler 建议值夹紧在 [active_min, active_max]，息屏走 sleep_ms */
+uint32_t power_loop_delay_ms(bool screen_on, uint32_t lv_next_ms,
+                             uint32_t active_min_ms, uint32_t active_max_ms,
+                             uint32_t sleep_ms);
+
+/* 息屏降频 / 亮屏恢复主频策略 */
+uint32_t power_target_cpu_mhz(bool screen_on, uint32_t active_mhz, uint32_t sleep_mhz);
+
+/* 混合中断 + 低频兜底触摸轮询策略：
+ * 有 INT 中断或手指持续按压时立即读 I2C；空闲释放态仅按兜底周期轮询，大幅削减无效 I2C 事务。 */
+bool power_touch_should_poll(bool screen_on, bool was_pressed, bool irq_pending,
+                             uint32_t now_ms, uint32_t last_poll_ms,
+                             uint32_t active_fallback_ms, uint32_t sleep_fallback_ms);
+
 #ifdef __cplusplus
 }
 #endif

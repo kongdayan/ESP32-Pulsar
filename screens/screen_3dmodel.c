@@ -1,3 +1,11 @@
+/*
+ * screen_3dmodel.c — 3D 立方体交互屏。
+ *
+ * 性能优化：
+ * 1. 静止时 on_tick 跳过重绘（0 FPS 替代 60 FPS 空转），zoom_label 仅在数值变化时更新。
+ * 2. 投影与面排序在帧首缓存一次（5 条带共用），并用 dc->clip_area 裁剪面与缩放弧。
+ * 3. 纯旋转期间仅局部 invalidate 新旧立方体包围盒并集，避免重绘标题/按钮/缩放弧。
+ */
 #include "ui.h"
 #include "ui_screen.h"
 
@@ -13,11 +21,17 @@ static lv_obj_t   *model      = NULL;
 static lv_obj_t   *zoom_label = NULL;
 static lv_timer_t *ticker     = NULL;
 
-static cube3d_state_t state;   /* 初值由 cube3d_reset() 在屏幕首次创建时写入 */
+static cube3d_state_t      state;   /* 初值由 cube3d_reset() 在屏幕首次创建时写入 */
+static cube3d_point_t      cached_points[CUBE3D_VERTEX_COUNT];
+static cube3d_face_order_t cached_order[CUBE3D_FACE_COUNT];
+static bool                proj_valid    = false;
+static int                 last_zoom_pct = -1;
+static lv_area_t           last_cube_bbox;
+static bool                has_cube_bbox = false;
 
 /* 视图层输入状态 */
-static bool        dragging     = false;
-static bool        zooming      = false;
+static bool        dragging      = false;
+static bool        zooming       = false;
 static bool        nav_candidate = false;
 static lv_point_t  last_pt;
 static lv_point_t  press_pt;
@@ -28,18 +42,97 @@ static const ui_timer_binding_t s_model_timer = {
     on_tick, APP_GAME_TICK_MS, &ticker, NULL,
 };
 
+static bool clip_intersects(const lv_draw_ctx_t *dc, int x1, int y1, int x2, int y2)
+{
+    return !(x2 < dc->clip_area->x1 || x1 > dc->clip_area->x2 ||
+             y2 < dc->clip_area->y1 || y1 > dc->clip_area->y2);
+}
+
+static bool state_is_moving(void)
+{
+    return state.vel_x != 0.0f || state.vel_y != 0.0f || state.zoom_vel != 0.0f;
+}
+
+static void compute_cube_bbox(lv_area_t *out)
+{
+    lv_coord_t min_x = cached_points[0].x;
+    lv_coord_t max_x = cached_points[0].x;
+    lv_coord_t min_y = cached_points[0].y;
+    lv_coord_t max_y = cached_points[0].y;
+
+    for (int i = 1; i < CUBE3D_VERTEX_COUNT; i++) {
+        if (cached_points[i].x < min_x) min_x = cached_points[i].x;
+        if (cached_points[i].x > max_x) max_x = cached_points[i].x;
+        if (cached_points[i].y < min_y) min_y = cached_points[i].y;
+        if (cached_points[i].y > max_y) max_y = cached_points[i].y;
+    }
+
+    out->x1 = (lv_coord_t)ui_max_i(0, (int)min_x - M3D_BBOX_PAD);
+    out->y1 = (lv_coord_t)ui_max_i(0, (int)min_y - M3D_BBOX_PAD);
+    out->x2 = (lv_coord_t)ui_min_i(APP_SCREEN_MAX_COORD, (int)max_x + M3D_BBOX_PAD);
+    out->y2 = (lv_coord_t)ui_min_i(APP_SCREEN_MAX_COORD, (int)max_y + M3D_BBOX_PAD);
+}
+
+static void ensure_projection(void)
+{
+    if (proj_valid) return;
+    cube3d_project(&state, &k_cube3d_default_params, cached_points);
+    cube3d_sort_faces(cached_points, cached_order);
+    proj_valid = true;
+}
+
+static void invalidate_cube_area(bool include_zoom_rail)
+{
+    if (model == NULL) return;
+    proj_valid = false;
+    ensure_projection();
+
+    lv_area_t cur_bbox;
+    compute_cube_bbox(&cur_bbox);
+
+    if (!has_cube_bbox) {
+        last_cube_bbox = cur_bbox;
+        has_cube_bbox = true;
+        lv_obj_invalidate(model);
+        return;
+    }
+
+    lv_area_t dirty = {
+        (lv_coord_t)ui_min_i(last_cube_bbox.x1, cur_bbox.x1),
+        (lv_coord_t)ui_min_i(last_cube_bbox.y1, cur_bbox.y1),
+        (lv_coord_t)ui_max_i(last_cube_bbox.x2, cur_bbox.x2),
+        (lv_coord_t)ui_max_i(last_cube_bbox.y2, cur_bbox.y2),
+    };
+    last_cube_bbox = cur_bbox;
+    lv_obj_invalidate_area(model, &dirty);
+
+    if (include_zoom_rail) {
+        const lv_area_t rail = { M3D_RAIL_BBOX_X1, M3D_RAIL_BBOX_Y1,
+                                 M3D_RAIL_BBOX_X2, M3D_RAIL_BBOX_Y2 };
+        lv_obj_invalidate_area(model, &rail);
+    }
+}
+
 static void update_zoom_label(void)
 {
     if (zoom_label == NULL) return;
 
+    const int pct = cube3d_zoom_percent(&k_cube3d_default_params, state.scale);
+    if (pct == last_zoom_pct) return;
+    last_zoom_pct = pct;
+
     char buf[M3D_ZOOM_BUF_SIZE];
-    lv_snprintf(buf, sizeof(buf), M3D_ZOOM_FMT, cube3d_zoom_percent(&k_cube3d_default_params,
-                                                                    state.scale));
+    lv_snprintf(buf, sizeof(buf), M3D_ZOOM_FMT, pct);
     lv_label_set_text(zoom_label, buf);
 }
 
 static void draw_zoom_rail(lv_draw_ctx_t *dc)
 {
+    if (!clip_intersects(dc, M3D_RAIL_BBOX_X1, M3D_RAIL_BBOX_Y1,
+                         M3D_RAIL_BBOX_X2, M3D_RAIL_BBOX_Y2)) {
+        return;
+    }
+
     const float pct = cube3d_zoom_ratio(&k_cube3d_default_params, state.scale);
     const float span = k_cube3d_default_params.arc_end_deg - k_cube3d_default_params.arc_start_deg;
     const float value_deg = k_cube3d_default_params.arc_start_deg + pct * span;
@@ -78,16 +171,14 @@ static void draw_zoom_rail(lv_draw_ctx_t *dc)
     knob_dsc.radius = M3D_KNOB_RADIUS;
     knob_dsc.bg_color = lv_color_hex(M3D_KNOB_COLOR);
     knob_dsc.bg_opa = LV_OPA_COVER;
-    const lv_area_t knob_area = { kx - knob, ky - knob, kx + knob, ky + knob };
+    const lv_area_t knob_area = { (lv_coord_t)(kx - knob), (lv_coord_t)(ky - knob),
+                                  (lv_coord_t)(kx + knob), (lv_coord_t)(ky + knob) };
     lv_draw_rect(dc, &knob_dsc, &knob_area);
 }
 
 static void draw_cube(lv_draw_ctx_t *dc)
 {
-    cube3d_point_t points[CUBE3D_VERTEX_COUNT];
-    cube3d_face_order_t order[CUBE3D_FACE_COUNT];
-    cube3d_project(&state, &k_cube3d_default_params, points);
-    cube3d_sort_faces(points, order);
+    ensure_projection();
 
     lv_draw_rect_dsc_t face_dsc;
     lv_draw_rect_dsc_init(&face_dsc);
@@ -102,11 +193,26 @@ static void draw_cube(lv_draw_ctx_t *dc)
     edge_dsc.round_end = M3D_ARC_ROUNDED;
 
     for (int i = 0; i < CUBE3D_FACE_COUNT; i++) {
-        const int f = order[i].idx;
+        const int f = cached_order[i].idx;
         lv_point_t poly[CUBE3D_FACE_CORNERS];
+        int min_x = cached_points[k_cube3d_faces[f][0]].x;
+        int max_x = min_x;
+        int min_y = cached_points[k_cube3d_faces[f][0]].y;
+        int max_y = min_y;
+
         for (int j = 0; j < CUBE3D_FACE_CORNERS; j++) {
-            poly[j].x = points[k_cube3d_faces[f][j]].x;
-            poly[j].y = points[k_cube3d_faces[f][j]].y;
+            const cube3d_point_t *pt = &cached_points[k_cube3d_faces[f][j]];
+            poly[j].x = pt->x;
+            poly[j].y = pt->y;
+            if (pt->x < min_x) min_x = pt->x;
+            if (pt->x > max_x) max_x = pt->x;
+            if (pt->y < min_y) min_y = pt->y;
+            if (pt->y > max_y) max_y = pt->y;
+        }
+
+        if (!clip_intersects(dc, min_x - M3D_EDGE_WIDTH, min_y - M3D_EDGE_WIDTH,
+                             max_x + M3D_EDGE_WIDTH, max_y + M3D_EDGE_WIDTH)) {
+            continue;
         }
 
         face_dsc.bg_color = lv_color_hex(k_cube3d_face_colors[f]);
@@ -163,7 +269,7 @@ static void on_input(lv_event_t *e)
         }
 
         last_pt = pt;
-        lv_obj_invalidate(model);
+        invalidate_cube_area(zooming);
         return;
     }
 
@@ -188,9 +294,12 @@ static void on_input(lv_event_t *e)
 static void on_tick(lv_timer_t *t)
 {
     LV_UNUSED(t);
+    if (dragging || !state_is_moving()) return;
+
+    const bool had_zoom = (state.zoom_vel != 0.0f);
     cube3d_tick_inertia(&state, &k_cube3d_default_params, dragging);
     update_zoom_label();
-    lv_obj_invalidate(model);
+    invalidate_cube_area(had_zoom);
 }
 
 static void on_reset(lv_event_t *e)
@@ -199,13 +308,16 @@ static void on_reset(lv_event_t *e)
 
     cube3d_reset(&state, &k_cube3d_default_params);
     update_zoom_label();
-    lv_obj_invalidate(model);
+    invalidate_cube_area(true);
 }
 
 void screen_3dmodel_init(void)
 {
     /* 手势与拖拽都在 on_input 里统一处理，屏幕根对象不再挂导航 */
     cube3d_reset(&state, &k_cube3d_default_params);
+    proj_valid    = false;
+    has_cube_bbox = false;
+    last_zoom_pct = -1;
 
     scr = ui_screen_create_ex(NAV_SCREEN_MODEL3D, false);
     ui_screen_set_bg(scr, M3D_BG_COLOR);
@@ -224,7 +336,7 @@ void screen_3dmodel_init(void)
     lv_obj_add_event_cb(reset_btn, on_input, LV_EVENT_ALL, NULL);
 
     zoom_label = ui_label_create_aligned(scr, "", M3D_TEXT_COLOR, &lv_font_montserrat_10,
-                                        M3D_ZOOM_LABEL_X, M3D_ZOOM_LABEL_Y, LV_ALIGN_DEFAULT);
+                                         M3D_ZOOM_LABEL_X, M3D_ZOOM_LABEL_Y, LV_ALIGN_DEFAULT);
     update_zoom_label();
 }
 

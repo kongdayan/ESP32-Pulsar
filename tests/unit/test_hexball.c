@@ -417,6 +417,24 @@ MT_TEST(test_hexball_null_safety)
     hexball_drag_to(NULL, &k_hexball_default_params, 1.0f, 1.0f);
     hexball_drag_to(&g, NULL, 1.0f, 1.0f);
     hexball_end_drag(NULL);
+    hexball_ring_vertices(NULL, &k_hexball_default_params, NULL, NULL);
+    hexball_ring_vertices(&g.ring[0], NULL, NULL, NULL);
 
     CHECK_EQ(hexball_score(&g), 0); /* 全部空操作，不应污染状态 */
+}
+
+MT_TEST(test_hexball_ring_vertices_matches_single_vertex)
+{
+    hexball_ring_t ring = { 123.5f, 0.73f, 2, true, false };
+    float vx[HEXBALL_SIDES];
+    float vy[HEXBALL_SIDES];
+    hexball_ring_vertices(&ring, &k_hexball_default_params, vx, vy);
+
+    for (int v = 0; v < HEXBALL_SIDES; v++) {
+        float ex = 0.0f;
+        float ey = 0.0f;
+        hexball_vertex(&ring, &k_hexball_default_params, v, &ex, &ey);
+        CHECK_NEAR(vx[v], ex, 1e-4);
+        CHECK_NEAR(vy[v], ey, 1e-4);
+    }
 }
